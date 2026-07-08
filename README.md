@@ -250,6 +250,7 @@ def proxy_rotator(args, vars, log_fn):
 | `PROXY` | ❌ | Один прокси (http/socks5://user:pass@host:port) |
 | `PROXY_LIST` | ❌ | Список прокси (построчно) |
 | `DUSTMAIL_KEY` | ❌ | Ключ DustMail (если используется) |
+| `TEMPMAIL_IO_KEY` | ❌ | Ключ TempMail.io (премиум, не бесплатный) |
 | `PORT` | ❌ | Порт API сервера (по умолч. 8000) |
 
 ---
