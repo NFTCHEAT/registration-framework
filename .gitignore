@@ -1,0 +1,14 @@
+.env
+__pycache__/
+*.pyc
+*.pyo
+*.log
+*.png
+*.jpg
+*.gif
+node_modules/
+.idea/
+.vscode/
+*.egg-info/
+dist/
+build/
