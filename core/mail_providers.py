@@ -328,7 +328,7 @@ class GuerrillaMail:
         deadline = time.time() + timeout
         while time.time() < deadline:
             for msg in self._get_messages(ctx):
-                body = self._fetch_body(ctx, msg["mail_id"])
+                body = html.unescape(self._fetch_body(ctx, msg["mail_id"]))
                 link = _pick_verify_link(body, hints)
                 if link:
                     return link
@@ -339,7 +339,7 @@ class GuerrillaMail:
         deadline = time.time() + timeout
         while time.time() < deadline:
             for msg in self._get_messages(ctx):
-                body = self._fetch_body(ctx, msg["mail_id"])
+                body = html.unescape(self._fetch_body(ctx, msg["mail_id"]))
                 code = _pick_code(body)
                 if code:
                     return code
@@ -348,25 +348,37 @@ class GuerrillaMail:
 
 
 class TempMailIO:
+    """temp-mail.io — требует TEMPMAIL_IO_KEY (премиум API, не бесплатный)."""
     name = "tempmail_io"
     base = "https://api.temp-mail.io"
+    key = os.environ.get("TEMPMAIL_IO_KEY", "")
 
     def create(self):
-        r = requests.post(f"{self.base}/v3/email/generate", json={},
-            headers={"Content-Type": "application/json", "Accept": "application/json"}, timeout=15)
+        if not self.key:
+            raise Exception("TempMailIO требует TEMPMAIL_IO_KEY в .env")
+        r = requests.post(f"{self.base}/v1/emails", json={},
+            headers={"Content-Type": "application/json", "X-API-Key": self.key}, timeout=15)
         if r.status_code != 200:
             raise Exception(f"TempMailIO create failed: {r.status_code} {r.text}")
         data = r.json()
         if "email" not in data:
             raise Exception(f"TempMailIO no email: {data}")
-        return data["email"], {"hash": data["hash"]}
+        return data["email"], {"email": data["email"]}
 
     def _get_messages(self, ctx):
         try:
-            r = requests.get(f"{self.base}/v3/email/{ctx['hash']}/messages",
-                headers={"Accept": "application/json"}, timeout=15)
+            r = requests.get(f"{self.base}/v1/emails/{ctx['email']}/messages",
+                headers={"Accept": "application/json", "X-API-Key": self.key}, timeout=15)
             if r.status_code == 200:
-                return r.json()
+                msgs = r.json().get("messages", [])
+                for m in msgs:
+                    mid = m["id"]
+                    detail = requests.get(f"{self.base}/v1/messages/{mid}",
+                        headers={"Accept": "application/json", "X-API-Key": self.key}, timeout=15)
+                    if detail.status_code == 200:
+                        m["body_html"] = detail.json().get("body_html", "")
+                        m["body_text"] = detail.json().get("body_text", "")
+                return msgs
         except Exception:
             pass
         return []
@@ -375,7 +387,7 @@ class TempMailIO:
         deadline = time.time() + timeout
         while time.time() < deadline:
             for msg in self._get_messages(ctx):
-                body = msg.get("body_html") or msg.get("body_text") or ""
+                body = html.unescape(msg.get("body_html") or msg.get("body_text") or "")
                 link = _pick_verify_link(body, hints)
                 if link:
                     return link
@@ -386,7 +398,7 @@ class TempMailIO:
         deadline = time.time() + timeout
         while time.time() < deadline:
             for msg in self._get_messages(ctx):
-                body = msg.get("body_html") or msg.get("body_text") or ""
+                body = html.unescape(msg.get("body_html") or msg.get("body_text") or "")
                 code = _pick_code(body)
                 if code:
                     return code
