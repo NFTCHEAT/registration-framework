@@ -32,6 +32,7 @@
   ─── Почта ───
   email_create     — создать email
   wait_email       — ждать письмо, сохранить ссылку в {verify_link}
+  wait_code        — ждать письмо, сохранить код в {verification_code}
 
   ─── Капча ───
   turnstile        — решить Cloudflare Turnstile
@@ -168,9 +169,33 @@ def _random_name():
     return random.choice(first), random.choice(last)
 
 
+STRONG_TURNSTILE_JS = """
+window.turnstile = window.turnstile || {};
+const origRender = window.turnstile.render || function() { return 'mock-widget'; };
+window.turnstile.render = function(container, params) {
+    window.__turnstileCB = params.callback;
+    window.__turnstileToken = null;
+    if (params['callback']) {
+        const origCb = params['callback'];
+        params['callback'] = function(token) {
+            window.__turnstileToken = token;
+            window.__turnstileCB = function(t) { origCb(t); };
+            origCb(token);
+        };
+    }
+    try { return origRender(container, params); } catch(e) { return 'mock-widget'; }
+};
+window.turnstile.getResponse = function() { return window.__turnstileToken || ''; };
+window.turnstile.reset = function() { window.__turnstileToken = null; };
+window.turnstile.remove = function() {};
+"""
+
+
 def _inject_token(page, token):
     return page.evaluate("""(token) => {
-        if (window.__turnstileCB) { window.__turnstileCB(token); return 'callback'; }
+        if (window.__turnstileCB) {
+            try { window.__turnstileCB(token); return 'callback'; } catch(e) {}
+        }
         const ta = document.querySelector('textarea[name="cf-turnstile-response"]');
         if (ta) {
             const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
@@ -179,6 +204,13 @@ def _inject_token(page, token):
             ta.dispatchEvent(new Event('change', { bubbles: true }));
             return 'textarea';
         }
+        const inp = document.querySelector('input[name="cf-turnstile-response"]');
+        if (inp) {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(inp, token);
+            inp.dispatchEvent(new Event('input', { bubbles: true }));
+            inp.dispatchEvent(new Event('change', { bubbles: true }));
+            return 'input';
+        }
         return 'noop';
     }""", token)
 
@@ -186,6 +218,10 @@ def _inject_token(page, token):
 def _intercept_turnstile(page):
     page.route("**/turnstile/v0/api.js**", lambda r: r.fulfill(content_type="application/javascript", body=MOCK_TURNSTILE_JS))
     page.route("**/cdn.jsdelivr.net/npm/turnstile*", lambda r: r.fulfill(content_type="application/javascript", body=MOCK_TURNSTILE_JS))
+
+
+def _inject_turnstile_override(page):
+    page.evaluate(STRONG_TURNSTILE_JS)
 
 
 def _get_proxy():
@@ -256,6 +292,7 @@ def _auto_solve_captcha(page, context, captcha_solved, captcha_needed, vars, log
             if sitekey:
                 log_fn(f"    [auto_captcha] Turnstile обнаружен, решаю...")
                 _intercept_turnstile(page)
+                _inject_turnstile_override(page)
                 try:
                     page.wait_for_function("() => window.__turnstileCB !== null", timeout=8000)
                 except Exception:
@@ -545,11 +582,41 @@ def run_steps(service_name, steps, vars=None, headless=True, proxy_str=None, log
                 elif step_type == "email_create":
                     provider_name = _interpolate(step.get("provider", ""), vars) or None
                     provider = get_provider(provider_name)
-                    email, mail_ctx = provider.create()
+                    max_retries = int(step.get("max_retries", 1))
+                    email = None
+                    for attempt in range(max_retries):
+                        if attempt > 0:
+                            log_fn(f"    ретраю email ({attempt+1}/{max_retries})...")
+                        email, mail_ctx = provider.create()
+                        log_fn(f"    email[{attempt+1}]: {email}")
                     vars["email"] = email
                     if "password" not in vars or not vars["password"]:
                         vars["password"] = _make_password()
-                    log_fn(f"    email: {email}")
+
+                elif step_type == "wait_code":
+                    if not provider or not mail_ctx:
+                        log_fn("    [ERROR] нет почтового контекста")
+                        step_index += 1
+                        continue
+                    timeout = step.get("timeout", 180)
+                    save_as = step.get("save_as", "verification_code")
+                    max_retries = int(step.get("max_retries", 1))
+                    code = None
+                    for attempt in range(max_retries):
+                        if attempt > 0:
+                            log_fn(f"    ретраю wait_code ({attempt+1}/{max_retries})...")
+                            email, mail_ctx = provider.create()
+                            vars["email"] = email
+                            log_fn(f"    новый email: {email}")
+                        log_fn(f"    жду код ({timeout}c)...")
+                        code = provider.get_code(mail_ctx, timeout=timeout, interval=5)
+                        if code:
+                            vars[save_as] = code
+                            log_fn(f"    код: {code}")
+                            break
+                        log_fn("    код не пришёл")
+                    if not code:
+                        raise TimeoutError("verification_code_not_found")
 
                 elif step_type == "wait_email":
                     if not provider or not mail_ctx:
@@ -558,35 +625,58 @@ def run_steps(service_name, steps, vars=None, headless=True, proxy_str=None, log
                         continue
                     timeout = step.get("timeout", 180)
                     hints = step.get("hints")
-                    log_fn(f"    жду письмо ({timeout}c)...")
-                    link = provider.wait_for_link(mail_ctx, timeout=timeout, interval=10, hints=hints)
-                    if link:
-                        vars["verify_link"] = link
-                        log_fn(f"    ссылка: {link[:60]}...")
-                    else:
+                    max_retries = int(step.get("max_retries", 1))
+                    link = None
+                    for attempt in range(max_retries):
+                        if attempt > 0:
+                            log_fn(f"    ретраю wait_email ({attempt+1}/{max_retries})...")
+                            email, mail_ctx = provider.create()
+                            vars["email"] = email
+                            log_fn(f"    новый email: {email}")
+                        log_fn(f"    жду письмо ({timeout}c)...")
+                        link = provider.wait_for_link(mail_ctx, timeout=timeout, interval=10, hints=hints)
+                        if link:
+                            vars["verify_link"] = link
+                            log_fn(f"    ссылка: {link[:60]}...")
+                            break
                         log_fn("    письмо не пришло")
+                    if not link:
                         raise TimeoutError("verify_link_not_found")
 
                 # ── Капча ───────────────────────────────────
 
                 elif step_type == "turnstile":
                     sitekey = _interpolate(step.get("sitekey", ""), vars)
+                    url = step.get("url")
+                    if url:
+                        page.goto(_interpolate(url, vars), wait_until="domcontentloaded")
                     _intercept_turnstile(page)
-                    if step.get("url"):
-                        page.goto(_interpolate(step["url"], vars), wait_until="domcontentloaded")
-                    url = page.url
+                    _inject_turnstile_override(page)
+                    current_url = page.url
                     try:
-                        page.wait_for_function("() => window.__turnstileCB !== null", timeout=15000)
+                        page.wait_for_function("() => window.__turnstileCB !== null", timeout=8000)
                     except Exception:
-                        log_fn("    Turnstile не найден, ищу data-sitekey...")
+                        log_fn("    Turnstile CB не найден, ищу data-sitekey...")
                         if not sitekey:
                             sitekey = page.evaluate(
                                 "() => document.querySelector('[data-sitekey]')?.getAttribute('data-sitekey') || ''")
-                    log_fn("    решаю Turnstile...")
-                    token = solve_turnstile(sitekey, url)
-                    _inject_token(page, token)
+                    if not sitekey:
+                        raise Exception("Turnstile sitekey не найден")
+                    log_fn(f"    решаю Turnstile (sitekey: {sitekey[:20]}...)")
+                    token = solve_turnstile(sitekey, current_url)
+                    method = _inject_token(page, token)
+                    if method == "noop":
+                        log_fn("    inject noop, пробую перезагрузить с перехватом...")
+                        page.reload(wait_until="domcontentloaded")
+                        _intercept_turnstile(page)
+                        _inject_turnstile_override(page)
+                        try:
+                            page.wait_for_function("() => window.__turnstileCB !== null", timeout=8000)
+                        except Exception:
+                            pass
+                        _inject_token(page, token)
                     vars.setdefault("turnstile_token", token)
-                    log_fn("    токен инжектнут")
+                    log_fn(f"    токен инжектнут ({method})")
 
                 elif step_type == "recaptcha":
                     sitekey = _interpolate(step.get("sitekey", ""), vars)

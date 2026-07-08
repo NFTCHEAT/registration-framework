@@ -7,11 +7,13 @@
 ## Возможности
 
 - Регистрация на любых сайтах — описание шагов в `services_config.py`
-- Решение капчи: Cloudflare Turnstile, reCAPTCHA v2/v3, hCaptcha (через Capzy API)
-- 4 почтовых провайдера: TempGmailer, TempGMail, MailTM, DustMail
+- Решение капчи: Cloudflare Turnstile, reCAPTCHA v2/v3, hCaptcha (через Capzy API) с резервными ключами
+- 7 почтовых провайдеров: TempGmailer, TempGMail, MailTM, DustMail, TempMailLOL, **GuerrillaMail**, **TempMailIO**
+- Извлечение verification code из письма (для сайтов без ссылки)
 - Telegram бот: управление фармом через команды
 - FastAPI сервер: интеграция с внешними системами
 - 35+ типов шагов: fill, click, turnstile, recaptcha, request, if/else, loop, func, script...
+- Резервные ключи Capzy (CAPZY_KEY2, CAPZY_KEY3...) — автоматический fallback при пустом балансе
 - Авто-капча: автоматически находит и решает капчи на любом шаге
 - Прокси (http/socks5)
 - Кастомные Python-функции в `custom_functions.py`
@@ -129,8 +131,9 @@ SERVICES = {
 ### Почта
 | Тип | Параметры | Описание |
 |-----|-----------|----------|
-| `email_create` | `provider` (опц.) | Создать временную почту |
-| `wait_email` | `timeout`, `hints` | Ждать письмо и извлечь ссылку |
+| `email_create` | `provider` (опц.), `max_retries` (1) | Создать временную почту (N попыток при заблокированном домене) |
+| `wait_email` | `timeout`, `hints`, `max_retries` (1) | Ждать письмо и извлечь ссылку (авто-ретрай с новым email) |
+| `wait_code` | `timeout`, `save_as` (default: `verification_code`), `max_retries` (1) | Ждать письмо и извлечь код подтверждения (авто-ретрай с новым email) |
 
 ### HTTP запросы
 | Тип | Параметры | Описание |
@@ -240,6 +243,8 @@ def proxy_rotator(args, vars, log_fn):
 | Переменная | Обязательно | Описание |
 |------------|-------------|----------|
 | `CAPZY_KEY` | ✅ | Ключ Capzy API для решения капчи |
+| `CAPZY_KEY2` | ❌ | Резервный ключ Capzy (fallback при пустом балансе) |
+| `CAPZY_KEY3` | ❌ | Ещё один резервный ключ |
 | `BOT_TOKEN` | ❌ | Токен Telegram бота (опционально) |
 | `OWNER_ID` | ❌ | Telegram ID владельца |
 | `PROXY` | ❌ | Один прокси (http/socks5://user:pass@host:port) |
@@ -258,7 +263,7 @@ registration-framework/
 ├── core/
 │   ├── engine.py                # Step Engine (35+ типов шагов)
 │   ├── capzy_slover.py          # Решение капчи (Turnstile, reCAPTCHA, hCaptcha)
-│   ├── mail_providers.py        # 4 почтовых провайдера
+│   ├── mail_providers.py        # 7 почтовых провайдеров
 │   └── register.py              # Facade
 ├── bot.py                       # Telegram бот
 ├── api.py                       # FastAPI сервер
